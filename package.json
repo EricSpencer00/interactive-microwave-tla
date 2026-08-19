@@ -1,6 +1,7 @@
 {
   "name": "tla-microwave",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "dependencies": {
     "@polymer/polymer": "3.5.1",
