@@ -1,89 +1,88 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Engine } from '../sim/engine';
-import { Init } from '../model/state';
-import { findViolations, reachable } from '../checker/bfs';
-import { stutterTrapDetected } from '../checker/liveness';
-import { Microwave } from './Microwave';
+import { useEffect, useReducer, useState } from 'react';
+import { Safe } from '../checker/spec';
+import { current, reduce, start } from '../sim/sim';
+import { CheckPanel } from './CheckPanel';
 import { Controls } from './Controls';
-import { TraceLog } from './TraceLog';
-import { Toggles } from './Toggles';
-import { Cheatsheet } from './Cheatsheet';
-
-// One engine per mount. Could be singleton but this is simpler.
-function useEngine(): Engine {
-  const [engine] = useState(() => new Engine());
-  useEffect(() => {
-    engine.startTickLoop();
-    return () => engine.stopTickLoop();
-  }, [engine]);
-  return engine;
-}
+import { LessonBar } from './LessonBar';
+import { LESSONS } from './lessons';
+import { Microwave } from './Microwave';
+import { SpecView } from './SpecView';
+import { StateGraph } from './StateGraph';
+import { StateVars } from './StateVars';
+import { Trace } from './Trace';
 
 export function App() {
-  const engine = useEngine();
+  const [sim, send] = useReducer(reduce, undefined, () => start());
+  const [lesson, setLesson] = useState(0);
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
 
-  // Subscribe the React tree to engine updates. The snapshot encodes enough
-  // state (trace length, showStutter, wfTick) that any engine mutation
-  // triggers a re-render.
-  useSyncExternalStore(
-    cb => engine.subscribe(cb),
-    () =>
-      engine.getTrace().length +
-      (engine.showStutter ? 1_000_000 : 0) +
-      (engine.wfTick ? 10_000_000 : 0),
-  );
+  // Any action restarts the second, so a click is never followed by an
+  // immediate tick.
+  useEffect(() => {
+    if (sim.clock !== 'running') return;
+    const id = setInterval(() => send({ type: 'second' }), 1000);
+    return () => clearInterval(id);
+  }, [sim.clock, sim.steps]);
 
-  const v = engine.getState();
-  const trace = engine.getTrace();
-  const livenessViolated = stutterTrapDetected(trace);
+  const finished = LESSONS[lesson].done(sim);
+  useEffect(() => {
+    if (finished) setDone(d => new Set(d).add(lesson));
+  }, [finished, lesson]);
 
-  // The model is tiny and the spec is immutable at runtime, so we can compute
-  // the reachability check exactly once.
-  const checker = useMemo(() => {
-    const r = reachable(Init);
-    const violations = findViolations(Init);
-    return { reachableCount: r.size, violationsCount: violations.length };
-  }, []);
+  const selectLesson = (i: number) => {
+    setLesson(i);
+    send({ type: 'reset', model: LESSONS[i].model });
+  };
 
+  const { name, state } = current(sim);
   return (
-    <div id="mw-app" className="mw-app">
-      <header className="mw-header">
-        <h1>Interactive Microwave</h1>
-        <p>
-          A browser port of the TLA+ microwave with a JS-native checker. Every
-          tick where no action fires is recorded as a stuttering step, faithful
-          to <code>[Next]_vars</code>.
-        </p>
-      </header>
+    <div className="mw-app">
+      <div className="mw-page">
+        <h1>TLA+ microwave</h1>
+        <LessonBar index={lesson} done={done} onSelect={selectLesson} />
 
-      <div className="mw-layout">
-        <aside className="mw-sidebar">
-          <Toggles
-            engine={engine}
-            showStutter={engine.showStutter}
-            wfTick={engine.wfTick}
-            violationsCount={checker.violationsCount}
-            reachableCount={checker.reachableCount}
-            livenessViolated={livenessViolated}
+        <div className="mw-main">
+          <section className="mw-card">
+            <Microwave v={state} />
+            <StateVars v={state} prev={sim.steps[sim.cursor - 1]?.state} />
+            {!Safe(state) && (
+              <p className="mw-alert" role="alert">
+                Unsafe: heating with the door open
+              </p>
+            )}
+            <Controls v={state} model={sim.model} onAct={n => send({ type: 'act', name: n })} />
+          </section>
+          <StateGraph
+            model={sim.model}
+            steps={sim.steps}
+            cursor={sim.cursor}
+            onPick={to => send({ type: 'jump', to })}
           />
-          <Cheatsheet />
-        </aside>
+        </div>
 
-        <main className="mw-main">
-          <Microwave v={v} />
-          {livenessViolated && (
-            <div className="mw-violation" role="alert">
-              🔥 <code>HeatLiveness</code> violated: radiation ON across many
-              stutter steps with no Tick. Enable weak fairness on <code>Tick</code>{' '}
-              to restore liveness.
-            </div>
-          )}
-          <Controls engine={engine} v={v} />
-        </main>
+        <div className="mw-details">
+          <CheckPanel
+            model={sim.model}
+            result={sim.result}
+            onModel={model => send({ type: 'model', model })}
+            onCheck={() => send({ type: 'check' })}
+            onReplay={(steps, loopTo) => send({ type: 'replay', steps, loopTo })}
+          />
+          <Trace
+            sim={sim}
+            onSeek={to => send({ type: 'seek', to })}
+            onClock={run => send({ type: 'clock', run })}
+            onReset={() => send({ type: 'reset' })}
+          />
+          <SpecView model={sim.model} v={state} last={name} />
+        </div>
 
-        <section className="mw-right">
-          <TraceLog trace={trace} showStutter={engine.showStutter} />
-        </section>
+        <footer className="mw-footer">
+          Based on{' '}
+          <a href="https://arxiv.org/abs/2407.21152" target="_blank" rel="noreferrer">
+            Läufer, Mertin and Thiruvathukal
+          </a>
+        </footer>
       </div>
     </div>
   );

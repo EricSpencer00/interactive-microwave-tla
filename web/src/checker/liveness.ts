@@ -1,43 +1,46 @@
-// Liveness analysis for the Microwave spec, following
-// Laufer, Mertin, Thiruvathukal (arXiv:2407.21152, Sec. IV.C).
+// Checks HeatLiveness == (radiation = ON) ~> (radiation = OFF).
 //
-// The property of interest is:
-//   HeatLiveness == (radiation = ON) ~> (radiation = OFF)
-//
-// Without weak fairness on Tick, [Next]_vars admits an infinite stuttering
-// behavior from a radiating state: the microwave keeps radiating forever
-// because time never ticks. We surface this as an explicit "stutter trap":
-// a radiating state that has remained radiating across a window of stutter
-// steps. The UI uses this to flag the liveness violation the paper
-// introduces in Exercise 3a/3b.
+// A counterexample is a lasso: a path to a radiating state, then a cycle that
+// never leaves radiation = ON. Under WF_vars(Tick) the cycle must also be fair:
+// it takes a Tick, or passes through a state where Tick is disabled.
 
-import { Vars } from '../model/state';
+import { Model, Vars, eqVars } from '../model/state';
+import { Step, explore, pathTo, reachable } from './explore';
+import { actionsOf } from './spec';
+import { NextWithStutter, STUTTER_NAME } from './stutter';
 
-/** Number of consecutive stutter steps while radiating that we treat as a
- * liveness violation for demonstration purposes. An infinite suffix is the
- * formal criterion; any run greater than this threshold is evidence that
- * the simulator is not making progress. */
-export const STUTTER_TRAP_THRESHOLD = 3;
+export interface Lasso {
+  steps: Step[];
+  /** The last state equals steps[loopTo].state, and the behavior repeats from there. */
+  loopTo: number;
+}
 
-export const isRadiating = (v: Vars) => v.radiation === 'ON';
+const heating = (v: Vars) => v.radiation === 'ON';
 
-/**
- * Count consecutive stutter rows at the end of the trace while radiation is
- * ON. Returns 0 once a non-stutter row or a non-radiating state is hit.
- */
-export const trailingStutterWhileRadiating = (
-  trace: readonly { stutter: boolean; to: Vars }[],
-): number => {
-  let count = 0;
-  for (let i = trace.length - 1; i >= 0; i--) {
-    const row = trace[i];
-    if (!row.stutter) break;
-    if (!isRadiating(row.to)) break;
-    count++;
+export const findEndlessHeat = (m: Model): Lasso | undefined => {
+  const seen = reachable(m);
+  const next = (v: Vars) => NextWithStutter(v, m).filter(s => heating(s.v2));
+  const tick = actionsOf(m).find(a => a.name === 'Tick')!;
+
+  let best: Lasso | undefined;
+  for (const { state } of seen.values()) {
+    if (!heating(state)) continue;
+
+    // A cycle through this state, starting with a step that makes it fair.
+    const cycles: Step[][] = [];
+    if (!m.fairness || !tick.enabled(state)) cycles.push([{ name: STUTTER_NAME, state }]);
+    for (const { name, v2 } of next(state)) {
+      if (name !== 'Tick' || eqVars(v2, state)) continue;
+      const back = pathTo(explore(v2, next), state);
+      if (back) cycles.push([{ name, state: v2 }, ...back.slice(1)]);
+    }
+
+    const prefix = pathTo(seen, state)!;
+    for (const cycle of cycles) {
+      if (!best || prefix.length + cycle.length < best.steps.length) {
+        best = { steps: [...prefix, ...cycle], loopTo: prefix.length - 1 };
+      }
+    }
   }
-  return count;
+  return best;
 };
-
-export const stutterTrapDetected = (
-  trace: readonly { stutter: boolean; to: Vars }[],
-): boolean => trailingStutterWhileRadiating(trace) >= STUTTER_TRAP_THRESHOLD;

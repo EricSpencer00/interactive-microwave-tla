@@ -1,47 +1,32 @@
-import { Vars } from '../model/state';
-import { Actions } from '../checker/spec';
-import { Engine } from '../sim/engine';
+import { Model, Vars } from '../model/state';
+import { actionsOf, blockedBy } from '../checker/spec';
+import { LABELS } from './labels';
 
-const BUTTON_LABELS: Record<string, string> = {
-  TogglePower: 'Power',
-  IncrementTime: '+3s',
-  Start: 'Start',
-  Cancel: 'Cancel',
-  OpenDoor: 'Open door',
-  CloseDoor: 'Close door',
-  Tick: 'Tick (manual)',
-};
+const ORDER = ['TogglePower', 'IncrementTime', 'Start', 'Cancel', 'OpenDoor', 'CloseDoor', 'Tick'];
 
-const BUTTON_ORDER = [
-  'TogglePower',
-  'IncrementTime',
-  'Start',
-  'Cancel',
-  'OpenDoor',
-  'CloseDoor',
-  'Tick',
-];
-
-export function Controls({ engine, v }: { engine: Engine; v: Vars }) {
+export function Controls({
+  v,
+  model,
+  onAct,
+}: {
+  v: Vars;
+  model: Model;
+  onAct: (name: string) => void;
+}) {
   return (
     <div className="mw-controls">
-      {BUTTON_ORDER.map(name => {
-        const a = Actions.find(x => x.name === name);
-        if (!a) return null;
-        const enabled = a.enabled(v);
+      {ORDER.map(name => {
+        const blocked = blockedBy(actionsOf(model).find(a => a.name === name)!, v);
         return (
+          // aria-disabled keeps keyboard focus on a button that disables itself.
           <button
             key={name}
-            className="mw-btn"
-            disabled={!enabled}
-            onClick={() => engine.dispatch(name)}
-            title={
-              enabled
-                ? `Fire action ${name}`
-                : `Action ${name} is not enabled in the current state`
-            }
+            className="mw-btn mw-action"
+            aria-disabled={blocked !== undefined}
+            onClick={() => onAct(name)}
           >
-            {BUTTON_LABELS[name] ?? name}
+            {LABELS[name]}
+            <code>{blocked ? `needs ${blocked}` : 'enabled'}</code>
           </button>
         );
       })}

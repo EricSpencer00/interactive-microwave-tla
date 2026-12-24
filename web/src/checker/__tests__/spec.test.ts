@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { Next, Safe } from '../spec';
-import { Init, Vars } from '../../model/state';
+import { Next, Safe, actionsOf, blockedBy, blocksOf } from '../spec';
+import { BASE_MODEL, Init, Vars } from '../../model/state';
+import source from '../../../../Microwave.tla?raw';
 
 describe('Microwave Next', () => {
   it('TogglePower is enabled from Init and flips power', () => {
@@ -43,5 +44,22 @@ describe('Microwave Next', () => {
   it('Safe rejects radiation ON with door OPEN', () => {
     expect(Safe({ door: 'OPEN', time: 5, radiation: 'ON', power: 'ON' })).toBe(false);
     expect(Safe(Init)).toBe(true);
+  });
+
+  it('names the first guard that blocks an action', () => {
+    const blocked = (name: string, v: Vars) =>
+      blockedBy(actionsOf(BASE_MODEL).find(a => a.name === name)!, v);
+    expect(blocked('Start', Init)).toBe('time > 0');
+    expect(blocked('Start', { ...Init, time: 3 })).toBe('power = ON');
+    expect(blocked('IncrementTime', { ...Init, time: 6 })).toBe('time <= 6');
+    expect(blocked('TogglePower', Init)).toBeUndefined();
+  });
+});
+
+describe('spec text', () => {
+  const squash = (s: string) => s.replace(/\s+/g, '');
+  it.each(blocksOf(BASE_MODEL).filter(b => b.name !== 'TimeBound'))('$name matches Microwave.tla', b => {
+    const text = b.lines ? b.lines.map(l => `/\\${l.text}`).join('') : b.body!;
+    expect(squash(source)).toContain(squash(`${b.name}==${text}`));
   });
 });

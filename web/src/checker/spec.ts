@@ -1,8 +1,14 @@
-// Literal TS transcription of Microwave.tla (lines 14-53).
-// Each Action corresponds to one disjunct of Next. UNCHANGED clauses are
-// realized by only overwriting the fields that mutate in that disjunct.
+// Transcription of Microwave.tla. Each action carries its TLA+ text next to
+// its semantics, so the buttons, the spec panel and the checker share one
+// definition. spec.test.ts compares the text with Microwave.tla.
 
-import { Vars, MAX_TIME } from '../model/state';
+import { BASE_MODEL, MAX_TIME, Model, Vars } from '../model/state';
+
+export interface Line {
+  text: string;
+  /** Present on guards: does this conjunct hold in v? */
+  test?: (v: Vars) => boolean;
+}
 
 export interface Action {
   name: string;
@@ -10,73 +16,151 @@ export interface Action {
   step(v: Vars): Vars;
 }
 
-// TogglePower == UNCHANGED <<door, time, radiation>> /\ power' = IF power = ON THEN OFF ELSE ON
-const TogglePower: Action = {
-  name: 'TogglePower',
-  enabled: () => true,
-  step: v => ({ ...v, power: v.power === 'ON' ? 'OFF' : 'ON' }),
-};
+export interface SpecAction extends Action {
+  lines: Line[];
+}
 
-// IncrementTime == UNCHANGED <<door, radiation, power>> /\ time' = time + 3
-// (We clamp to MAX_TIME because the Java port does; Microwave.tla is unbounded.)
-const IncrementTime: Action = {
-  name: 'IncrementTime',
-  enabled: v => v.time + 3 <= MAX_TIME,
-  step: v => ({ ...v, time: v.time + 3 }),
-};
+const action = (
+  name: string,
+  lines: Line[],
+  step: (v: Vars) => Vars,
+  bounded: (v: Vars) => boolean = () => true,
+): SpecAction => ({
+  name,
+  lines,
+  step,
+  enabled: v => bounded(v) && lines.every(l => !l.test || l.test(v)),
+});
 
-// Start == time > 0 /\ door = CLOSED /\ power = ON /\ radiation' = ON /\ UNCHANGED <<door,time,power>>
-const Start: Action = {
-  name: 'Start',
-  enabled: v => v.time > 0 && v.door === 'CLOSED' && v.power === 'ON',
-  step: v => ({ ...v, radiation: 'ON' }),
-};
-
-// Tick == time > 0 /\ time' = time - 1 /\ UNCHANGED <<door,power>>
-//         /\ radiation' = IF time' = 0 THEN OFF ELSE radiation
-const Tick: Action = {
-  name: 'Tick',
-  enabled: v => v.time > 0,
-  step: v => {
-    const t2 = v.time - 1;
-    return { ...v, time: t2, radiation: t2 === 0 ? 'OFF' : v.radiation };
-  },
-};
-
-// Cancel == time' = 0 /\ radiation' = OFF /\ UNCHANGED <<door,power>>
-const Cancel: Action = {
-  name: 'Cancel',
-  enabled: () => true,
-  step: v => ({ ...v, time: 0, radiation: 'OFF' }),
-};
-
-// CloseDoor == door = OPEN /\ door' = CLOSED /\ UNCHANGED <<time,radiation,power>>
-const CloseDoor: Action = {
-  name: 'CloseDoor',
-  enabled: v => v.door === 'OPEN',
-  step: v => ({ ...v, door: 'CLOSED' }),
-};
-
-// OpenDoor == door = CLOSED /\ door' = OPEN /\ radiation' = OFF /\ UNCHANGED <<time,power>>
-const OpenDoor: Action = {
-  name: 'OpenDoor',
-  enabled: v => v.door === 'CLOSED',
-  step: v => ({ ...v, door: 'OPEN', radiation: 'OFF' }),
-};
-
-export const Actions: readonly Action[] = [
-  TogglePower,
-  IncrementTime,
-  Start,
-  Tick,
-  Cancel,
-  CloseDoor,
-  OpenDoor,
+const build = (m: Model): readonly SpecAction[] => [
+  action(
+    'TogglePower',
+    [
+      { text: 'UNCHANGED <<door, time, radiation>>' },
+      { text: "power' = IF power = ON THEN OFF ELSE ON" },
+    ],
+    v => ({ ...v, power: v.power === 'ON' ? 'OFF' : 'ON' }),
+  ),
+  action(
+    'IncrementTime',
+    [
+      ...(m.timerLock
+        ? [{ text: 'radiation = OFF', test: (v: Vars) => v.radiation === 'OFF' }]
+        : []),
+      { text: 'UNCHANGED <<door, radiation, power>>' },
+      { text: "time' = time + 3" },
+    ],
+    v => ({ ...v, time: v.time + 3 }),
+    v => v.time + 3 <= MAX_TIME,
+  ),
+  action(
+    'Start',
+    [
+      { text: 'time > 0', test: v => v.time > 0 },
+      { text: 'door = CLOSED', test: v => v.door === 'CLOSED' },
+      { text: 'power = ON', test: v => v.power === 'ON' },
+      { text: "radiation' = ON" },
+      { text: 'UNCHANGED <<door, time, power>>' },
+    ],
+    v => ({ ...v, radiation: 'ON' }),
+  ),
+  action(
+    'Tick',
+    [
+      { text: 'time > 0', test: v => v.time > 0 },
+      { text: "time' = time - 1" },
+      { text: 'UNCHANGED <<door, power>>' },
+      { text: "radiation' = IF time' = 0 THEN OFF ELSE radiation" },
+    ],
+    v => ({ ...v, time: v.time - 1, radiation: v.time === 1 ? 'OFF' : v.radiation }),
+  ),
+  action(
+    'Cancel',
+    [
+      { text: "time' = 0" },
+      { text: "radiation' = OFF" },
+      { text: 'UNCHANGED <<door, power>>' },
+    ],
+    v => ({ ...v, time: 0, radiation: 'OFF' }),
+  ),
+  action(
+    'CloseDoor',
+    [
+      { text: 'door = OPEN', test: v => v.door === 'OPEN' },
+      { text: "door' = CLOSED" },
+      { text: 'UNCHANGED <<time, radiation, power>>' },
+    ],
+    v => ({ ...v, door: 'CLOSED' }),
+  ),
+  action(
+    'OpenDoor',
+    [
+      { text: 'door = CLOSED', test: v => v.door === 'CLOSED' },
+      { text: "door' = OPEN" },
+      ...(m.interlock
+        ? [{ text: "radiation' = OFF" }, { text: 'UNCHANGED <<time, power>>' }]
+        : [{ text: 'UNCHANGED <<time, radiation, power>>' }]),
+    ],
+    v => ({ ...v, door: 'OPEN', radiation: m.interlock ? 'OFF' : v.radiation }),
+  ),
 ];
 
-// Next == TogglePower \/ IncrementTime \/ Start \/ Tick \/ Cancel \/ CloseDoor \/ OpenDoor
-export const Next = (v: Vars): { name: string; v2: Vars }[] =>
-  Actions.filter(a => a.enabled(v)).map(a => ({ name: a.name, v2: a.step(v) }));
+const cache = new Map<string, readonly SpecAction[]>();
 
-// Safe == ~(radiation = ON /\ door = OPEN)
+export const actionsOf = (m: Model): readonly SpecAction[] => {
+  const k = `${m.interlock}|${m.timerLock}`;
+  let actions = cache.get(k);
+  if (!actions) cache.set(k, (actions = build(m)));
+  return actions;
+};
+
+export const Next = (v: Vars, m: Model = BASE_MODEL): { name: string; v2: Vars }[] =>
+  actionsOf(m)
+    .filter(a => a.enabled(v))
+    .map(a => ({ name: a.name, v2: a.step(v) }));
+
 export const Safe = (v: Vars): boolean => !(v.radiation === 'ON' && v.door === 'OPEN');
+
+/** Why a disabled action cannot run: its first false guard, or the time bound. */
+export const blockedBy = (a: SpecAction, v: Vars): string | undefined => {
+  if (a.enabled(v)) return undefined;
+  return a.lines.find(l => l.test && !l.test(v))?.text ?? `time <= ${MAX_TIME}`;
+};
+
+export interface Block {
+  name: string;
+  /** Text on the `==` line, for one-line definitions. */
+  body?: string;
+  lines?: Line[];
+}
+
+const VARS = '<<door, time, radiation, power>>';
+
+/** The definitions of the module, in file order. */
+export const blocksOf = (m: Model): Block[] => [
+  {
+    name: 'Init',
+    lines: ['door = CLOSED', 'time = 0', 'radiation = OFF', 'power = OFF'].map(text => ({ text })),
+  },
+  ...actionsOf(m).map(a => ({ name: a.name, lines: a.lines })),
+  { name: 'Next', body: actionsOf(m).map(a => a.name).join(' \\/ ') },
+  { name: 'Safe', body: '~(radiation = ON /\\ door = OPEN)' },
+  { name: 'HeatLiveness', body: '(radiation = ON) ~> (radiation = OFF)' },
+  { name: 'Spec', body: `Init /\\ [][Next]_${VARS}${m.fairness ? ` /\\ WF_${VARS}(Tick)` : ''}` },
+  { name: 'TimeBound', body: `time <= ${MAX_TIME}` },
+];
+
+/** A complete module that TLC can run. */
+export const moduleText = (m: Model): string =>
+  [
+    '---- MODULE Microwave ----',
+    'EXTENDS Integers',
+    'VARIABLES door, time, radiation, power',
+    'CONSTANTS OPEN, CLOSED, ON, OFF',
+    ...blocksOf(m).map(b =>
+      b.lines
+        ? `${b.name} ==\n${b.lines.map(l => `  /\\ ${l.text}`).join('\n')}`
+        : `${b.name} == ${b.body}`,
+    ),
+    '====',
+  ].join('\n\n') + '\n';
