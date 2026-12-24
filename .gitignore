@@ -67,6 +67,7 @@ package-lock.json
 webpack.generated.js
 webpack.config.js
 tsconfig.json
+!web/tsconfig.json
 types.d.ts
 vite.generated.ts
 vaadin-dev-server-settings.json
